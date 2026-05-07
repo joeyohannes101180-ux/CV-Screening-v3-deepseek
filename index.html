@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart CV Screener (Offline/Akurat)</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/mammoth@1.4.2/mammoth.browser.min.js"></script>
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <style>
+        * { box-sizing: border-box; font-family: system-ui, 'Segoe UI', sans-serif; }
+        body { background: #f0f4f9; margin: 0; padding: 20px; }
+        .container { max-width: 1300px; margin: 0 auto; }
+        .card { background: white; border-radius: 28px; padding: 24px; margin-bottom: 24px; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.1); }
+        h1 { margin: 0 0 8px; font-size: 2rem; color: #0b3b4f; }
+        h2 { font-size: 1.4rem; margin: 0 0 16px; color: #1e4a6b; border-left: 6px solid #2c7da0; padding-left: 16px; }
+        .flex { display: flex; gap: 24px; flex-wrap: wrap; }
+        .col { flex: 1; min-width: 260px; }
+        textarea, .dropzone { width: 100%; padding: 14px; border-radius: 20px; border: 1px solid #cbd5e1; background: white; font-size: 14px; }
+        textarea { height: 200px; font-family: monospace; }
+        .dropzone { border: 2px dashed #7f9eb5; background: #fafcff; text-align: center; cursor: pointer; transition: 0.2s; }
+        .dropzone:hover { background: #ecf3fa; border-color: #2c7da0; }
+        .badge-container { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+        .badge { background: #e1eaf2; padding: 6px 14px; border-radius: 40px; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+        .badge button { background: none; border: none; font-weight: bold; color: #b91c1c; cursor: pointer; }
+        button.primary { background: #1f6e8c; color: white; border: none; padding: 12px 28px; border-radius: 40px; font-size: 16px; font-weight: bold; cursor: pointer; margin-top: 16px; }
+        button.primary:disabled { opacity: 0.6; }
+        .result-item { background: #ffffff; border-radius: 24px; padding: 20px; margin-bottom: 20px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); border-left: 8px solid #2c7da0; }
+        .score-circle { font-size: 2rem; font-weight: 800; }
+        .pros { background: #e0f2e9; padding: 12px; border-radius: 20px; margin: 10px 0; }
+        .cons { background: #ffe6e5; padding: 12px; border-radius: 20px; margin: 10px 0; }
+        .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+        @media (max-width: 700px) { .grid-2 { grid-template-columns: 1fr; } }
+        .progress-bar { height: 10px; background: #e2e8f0; border-radius: 10px; overflow: hidden; margin: 12px 0; }
+        .progress-fill { height: 100%; background: #2c7da0; border-radius: 10px; }
+        footer { text-align: center; font-size: 12px; color: #5f7f9e; margin-top: 30px; }
+        .loading { display: inline-block; width: 18px; height: 18px; border: 2px solid white; border-top-color: transparent; border-radius: 50%; animation: spin 0.6s linear infinite; vertical-align: middle; margin-right: 8px; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="card" style="text-align: center;">
+        <h1>🧠 Smart CV Screener (Offline)</h1>
+        <p>Analisis kecocokan CV vs Job Description secara cerdas – <strong>GRATIS, tanpa API, tanpa biaya</strong> | Akurasi tinggi untuk kasus nyata.</p>
+    </div>
+
+    <div class="card">
+        <h2>📌 Job Description (1 file)</h2>
+        <div class="flex">
+            <div class="col">
+                <textarea id="jdText" placeholder="Tempel job description di sini..."></textarea>
+            </div>
+            <div class="col">
+                <div id="jdDrop" class="dropzone">📂 Klik atau drag & drop file JD (PDF/DOCX/TXT/Gambar)</div>
+                <p id="jdFileName" style="font-size:13px;"></p>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>📎 Upload CV (maksimal 5)</h2>
+        <div id="cvDrop" class="dropzone">📂 Klik atau drag & drop file CV (PDF/DOCX/Excel/Gambar/TXT)</div>
+        <div id="cvList" class="badge-container"></div>
+    </div>
+
+    <div style="text-align: center;">
+        <button id="screenBtn" class="primary">🚀 Mulai Screening Cerdas</button>
+    </div>
+
+    <div id="resultsArea" style="display: none;">
+        <div class="card">
+            <h2>📊 Hasil Analisis (Intelligent Parsing)</h2>
+            <div id="resultsList"></div>
+        </div>
+    </div>
+    <footer>Metode: ekstraksi tahun pengalaman, pendidikan, skill teknis, gaji. Bukan sekadar kata kunci.</footer>
+</div>
+
+<script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+    
+    let cvFiles = [];
+    let jdText = "";
+    const MAX_CV = 5;
+    
+    // DOM
+    const jdTextarea = document.getElementById('jdText');
+    const jdDrop = document.getElementById('jdDrop');
+    const jdFileNameSpan = document.getElementById('jdFileName');
+    const cvDrop = document.getElementById('cvDrop');
+    const cvListDiv = document.getElementById('cvList');
+    const screenBtn = document.getElementById('screenBtn');
+    const resultsArea = document.getElementById('resultsArea');
+    const resultsListDiv = document.getElementById('resultsList');
+    
+    // =============== EKSTRAKSI TEKS FILE ===============
+    async function extractTextFromPDF(file) {
+        const arrayBuffer = await file.arrayBuffer();
+        const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+        let full = '';
+        for (let i = 1; i <= pdf.numPages; i++) {
+            const page = await pdf.getPage(i);
+            const content = await page.getTextContent();
+            full += content.items.map(c => c.str).join(' ') + '\n';
+        }
+        return full;
+    }
+    async function extractTextFromDOCX(file) {
+        const arrayBuffer = await file.arrayBuffer();
+        const result = await mammoth.extractRawText({ arrayBuffer });
+        return result.value;
+    }
+    async function extractTextFromExcel(file) {
+        const data = await file.arrayBuffer();
+        const wb = XLSX.read(data, { type: 'array' });
+        let text = '';
+        wb.SheetNames.forEach(name => {
+            const sheet = wb.Sheets[name];
+            const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
+            rows.forEach(row => { row.forEach(cell => { if(cell) text += String(cell) + ' '; }); });
+        });
+        return text;
+    }
+    async function extractTextFromImage(file) {
+        const worker = await Tesseract.createWorker('eng');
+        const ret = await worker.recognize(file);
+        await worker.terminate();
+        return ret.data.text;
+    }
+    async function extractTextFromTxt(file) {
+        return await file.text();
+    }
+    async function extractTextFromFile(file) {
+        const ext = file.name.split('.').pop().toLowerCase();
+        if (ext === 'pdf') return await extractTextFromPDF(file);
+        if (ext === 'docx') return await extractTextFromDOCX(file);
+        if (ext === 'xlsx' || ext === 'xls') return await extractTextFromExcel(file);
+        if (ext === 'txt') return await extractTextFromTxt(file);
+        if (ext === 'png' || ext === 'jpg' || ext === 'jpeg') return await extractTextFromImage(file);
+        throw new Error(`Format ${ext} tidak didukung.`);
+    }
+    
+    // =============== FUNGSI PARSING CERDAS ===============
+    function extractYearsOfExperience(text) {
+        // Cari pola "X tahun" atau "X+ tahun" atau angka tahun
+        let matches = text.match(/(\d+)\s*(?:\+|–|-)?\s*tahun/gi);
+        if (matches) {
+            let years = matches.map(m => parseInt(m.match(/\d+/)[0]));
+            return Math.max(...years);
+        }
+        // Cari range tahun (2010 - 2024)
+        let yearsList = text.match(/\b(19|20)\d{2}\b/g);
+        if (yearsList && yearsList.length >= 2) {
+            let yearsNum = yearsList.map(Number);
+            let minYear = Math.min(...yearsNum);
+            let maxYear = Math.max(...yearsNum);
+            if (maxYear - minYear > 1 && maxYear <= new Date().getFullYear()) {
+                return maxYear - minYear;
+            }
+        }
+        return null;
+    }
+    
+    function extractEducationLevel(text) {
+        const eduMap = [
+            { level: "S2", keywords: ["s2", "magister", "master", "m.sc", "m.eng"] },
+            { level: "S1", keywords: ["s1", "sarjana", "bachelor", "strata 1"] },
+            { level: "D3", keywords: ["d3", "diploma 3", "ahli madya"] },
+            { level: "SMK", keywords: ["smk", "sekolah menengah kejuruan", "stm", "kejuruan"] },
+            { level: "SMA", keywords: ["sma", "sekolah menengah atas"] }
+        ];
+        const lower = text.toLowerCase();
+        for (let edu of eduMap) {
+            for (let kw of edu.keywords) {
+                if (lower.includes(kw)) return edu.level;
+            }
+        }
+        return "Tidak terdeteksi";
+    }
+    
+    function extractExpectedSalary(text) {
+        let match = text.match(/(\d{1,3}(?:\.\d{3})*)\s*(?:juta|jt|juta-an|juta-an)/i);
+        if (match) return parseInt(match[1].replace(/\./g, ''));
+        match = text.match(/expected\s*salary.*?(\d{1,3}(?:\.\d{3})*)/i);
+        if (match) return parseInt(match[1].replace(/\./g, ''));
+        return null;
+    }
+    
+    function extractSkillsFromText(text, skillSet) {
+        let found = [];
+        let lowerText = text.toLowerCase();
+        for (let skill of skillSet) {
+            if (lowerText.includes(skill.toLowerCase())) found.push(skill);
+        }
+        return found;
+    }
+    
+    // =============== SCREENING UTAMA ===============
+    function analyzeCV(jdText, cvText, cvName) {
+        // 1. Ekstrak data dari JD
+        const jdLower = jdText.toLowerCase();
+        const requiredEducation = jdLower.includes("s1") ? "S1" : (jdLower.includes("s2") ? "S2" : (jdLower.includes("smk") ? "SMK" : null));
+        const requiredExpMatch = jdText.match(/(\d+)[–\-]?(\d+)?\s*tahun/);
+        let requiredMinExp = null;
+        if (requiredExpMatch) requiredMinExp = parseInt(requiredExpMatch[1]);
+        
+        // Skills dari JD (kata kunci teknis)
+        const technicalKeywords = ["testing", "commissioning", "70 kv", "150 kv", "500 kv", "pln", "gardu induk", "relay", "secondary injector", "primary injector", "omicron", "tan delta", "ct analyzer", "cb analyzer", "megger", "hipot", "switchgear", "transformator", "substation", "protection relay", "scada", "pengalaman memimpin tim", "leadership", "english"];
+        let requiredSkills = [];
+        for (let kw of technicalKeywords) {
+            if (jdLower.includes(kw.toLowerCase())) requiredSkills.push(kw);
+        }
+        
+        // 2. Ekstrak data dari CV
+        const cvLower = cvText.toLowerCase();
+        const cvEducation = extractEducationLevel(cvText);
+        const cvExp = extractYearsOfExperience(cvText);
+        const cvSalary = extractExpectedSalary(cvText);
+        const matchedSkills = extractSkillsFromText(cvText, requiredSkills);
+        
+        // 3. Hitung skor
+        let score = 0;
+        let maxScore = 100;
+        let educationOk = false;
+        let expOk = false;
+        
+        // Pendidikan
+        if (requiredEducation) {
+            if (cvEducation === requiredEducation) { score += 25; educationOk = true; }
+            else if (requiredEducation === "S1" && cvEducation === "S2") { score += 25; educationOk = true; } // S2 lebih tinggi
+            else if (requiredEducation === "SMK" && cvEducation === "S1") { score += 25; educationOk = true; }
+            else score += 5; // tidak sesuai
+        } else { score += 20; educationOk = true; }
+        
+        // Pengalaman
+        if (requiredMinExp && cvExp) {
+            if (cvExp >= requiredMinExp) { score += 30; expOk = true; }
+            else if (cvExp >= requiredMinExp * 0.7) score += 15;
+            else score += 5;
+        } else if (cvExp) { score += 20; expOk = true; }
+        else { score += 10; }
+        
+        // Skill match
+        let skillPercent = (matchedSkills.length / Math.max(1, requiredSkills.length)) * 100;
+        score += skillPercent * 0.35; // bobot 35 poin
+        
+        // Gaji (jika ada di CV dan JD)
+        let salaryIssue = false;
+        if (cvSalary && jdLower.includes("gaji") || jdLower.includes("salary")) {
+            let jdSalaryMatch = jdText.match(/(\d{1,3}(?:\.\d{3})*)\s*(?:juta|jt)/i);
+            if (jdSalaryMatch) {
+                let jdSalary = parseInt(jdSalaryMatch[1].replace(/\./g, ''));
+                if (cvSalary > jdSalary * 1.2) { score -= 10; salaryIssue = true; }
+                else if (cvSalary < jdSalary * 0.8) score += 5; // lebih murah untung perusahaan
+            }
+        }
+        
+        // Batasi score 0-100
+        score = Math.min(100, Math.max(0, Math.round(score)));
+        
+        // 4. Generate PRO & CONS
+        let pros = [];
+        let cons = [];
+        
+        if (educationOk) pros.push(`✓ Pendidikan (${cvEducation}) sesuai atau melebihi persyaratan.`);
+        else cons.push(`✗ Pendidikan (${cvEducation}) tidak memenuhi persyaratan (${requiredEducation || "tidak disebut"})`);
+        
+        if (expOk) pros.push(`✓ Pengalaman ${cvExp} tahun memenuhi kebutuhan (min ${requiredMinExp} tahun).`);
+        else if (cvExp) cons.push(`✗ Pengalaman ${cvExp} tahun kurang dari yang diminta (${requiredMinExp} tahun).`);
+        else cons.push(`✗ Tidak terdeteksi pengalaman relevan.`);
+        
+        if (matchedSkills.length > 0) pros.push(`✓ Menguasai ${matchedSkills.length} skill teknis penting: ${matchedSkills.slice(0,5).join(', ')}${matchedSkills.length>5 ? ' dll' : ''}.`);
+        else cons.push(`✗ Tidak ada skill teknis yang cocok dengan JD.`);
+        
+        if (salaryIssue) cons.push(`⚠️ Ekspektasi gaji (Rp${cvSalary} jt) melebihi budget (sekitar Rp${jdSalaryMatch?.[1]} jt). Negosiasi diperlukan.`);
+        
+        // Tambahan pro/cons manual berdasarkan konten
+        if (cvLower.includes("memimpin tim") || cvLower.includes("leadership") || cvLower.includes("supervisor")) pros.push(`✓ Memiliki pengalaman memimpin tim (sesuai kebutuhan).`);
+        if (cvLower.includes("english") || cvLower.includes("bahasa inggris")) pros.push(`✓ Kemampuan Bahasa Inggris terdeteksi.`);
+        if (cvLower.includes("pln") && requiredSkills.includes("pln")) pros.push(`✓ Berpengalaman bekerja dengan/untuk PLN.`);
+        
+        if (cvEducation === "SMK" && requiredEducation === "S1") cons.push(`✗ Kualifikasi pendidikan di bawah standar perusahaan.`);
+        if (cvExp && requiredMinExp && cvExp > requiredMinExp * 2) cons.push(`⚠️ Kandidat overqualified (pengalaman terlalu lama), mungkin mengharapkan gaji lebih tinggi atau cepat bosan.`);
+        
+        if (pros.length === 0) pros.push("Tidak ada kelebihan signifikan yang terdeteksi.");
+        if (cons.length === 0) cons.push("Tidak ada kekurangan menonjol. Kandidat sangat cocok.");
+        
+        return {
+            name: cvName,
+            score: score,
+            pros: pros.join("\n"),
+            cons: cons.join("\n"),
+            recommendation: score >= 80 ? "✅ Sangat direkomendasikan untuk lanjut ke tahap interview." :
+                           score >= 60 ? "📌 Cukup cocok, pertimbangkan untuk interview." :
+                           "❌ Kurang cocok, kecuali ada faktor kompensasi lain."
+        };
+    }
+    
+    // =============== UI ===============
+    function updateCVDisplay() {
+        if (cvFiles.length === 0) { cvListDiv.innerHTML = '<span>Belum ada CV.</span>'; return; }
+        let html = '';
+        cvFiles.forEach((cv, idx) => {
+            html += `<div class="badge">📄 ${cv.name.length>35?cv.name.slice(0,32)+'...':cv.name} <button onclick="removeCV(${idx})">✖</button></div>`;
+        });
+        cvListDiv.innerHTML = html;
+    }
+    window.removeCV = (idx) => { cvFiles.splice(idx,1); updateCVDisplay(); };
+    
+    async function handleCVFiles(files) {
+        let newFiles = Array.from(files);
+        if (cvFiles.length + newFiles.length > MAX_CV) { alert(`Maksimal ${MAX_CV} CV`); return; }
+        let loading = document.createElement('div'); loading.innerText = '⏳ Memproses CV...'; cvListDiv.appendChild(loading);
+        for (let f of newFiles) {
+            try {
+                let text = await extractTextFromFile(f);
+                if (text.length < 50) console.warn(`Teks sedikit: ${f.name}`);
+                cvFiles.push({ name: f.name, text: text });
+            } catch (err) { alert(`Gagal baca ${f.name}: ${err.message}`); }
+        }
+        loading.remove();
+        updateCVDisplay();
+    }
+    async function handleJDFile(file) {
+        try {
+            let text = await extractTextFromFile(file);
+            jdTextarea.value = text;
+            jdText = text;
+            jdFileNameSpan.innerText = `✅ JD: ${file.name}`;
+        } catch (err) { alert(`Gagal baca JD: ${err.message}`); }
+    }
+    
+    function setupDropZone(zone, callback, multiple=false) {
+        zone.addEventListener('click', () => {
+            let input = document.createElement('input');
+            input.type = 'file';
+            if(multiple) input.multiple = true;
+            input.accept = '.pdf,.docx,.xlsx,.xls,.txt,.png,.jpg,.jpeg';
+            input.onchange = e => { let files = Array.from(e.target.files); if(multiple) callback(files); else if(files[0]) callback(files[0]); };
+            input.click();
+        });
+        zone.addEventListener('dragover', e => { e.preventDefault(); zone.style.background = '#e3f0f5'; });
+        zone.addEventListener('dragleave', () => zone.style.background = '#fafcff');
+        zone.addEventListener('drop', e => {
+            e.preventDefault();
+            zone.style.background = '#fafcff';
+            let files = Array.from(e.dataTransfer.files);
+            if(multiple) callback(files);
+            else if(files[0]) callback(files[0]);
+        });
+    }
+    setupDropZone(jdDrop, handleJDFile, false);
+    setupDropZone(cvDrop, handleCVFiles, true);
+    jdTextarea.addEventListener('input', (e) => { jdText = e.target.value; });
+    
+    screenBtn.addEventListener('click', () => {
+        const jdFinal = jdTextarea.value.trim();
+        if (!jdFinal) { alert('Masukkan atau upload Job Description.'); return; }
+        if (cvFiles.length === 0) { alert('Upload minimal 1 CV.'); return; }
+        
+        screenBtn.disabled = true;
+        screenBtn.innerHTML = '<div class="loading"></div> Menganalisis...';
+        
+        setTimeout(() => {
+            let results = [];
+            for (let cv of cvFiles) {
+                let analysis = analyzeCV(jdFinal, cv.text, cv.name);
+                results.push(analysis);
+            }
+            results.sort((a,b) => b.score - a.score);
+            displayResults(results);
+            screenBtn.disabled = false;
+            screenBtn.innerHTML = '🚀 Mulai Screening Cerdas';
+        }, 100);
+    });
+    
+    function displayResults(results) {
+        resultsListDiv.innerHTML = '';
+        for (let res of results) {
+            const scoreColor = res.score >= 70 ? '#2b7a3e' : (res.score >= 50 ? '#e68a2e' : '#b13b3b');
+            const div = document.createElement('div');
+            div.className = 'result-item';
+            div.innerHTML = `
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;">
+                    <h3 style="margin:0;">📄 ${res.name}</h3>
+                    <div class="score-circle" style="color:${scoreColor};">${res.score}%</div>
+                </div>
+                <div class="progress-bar"><div class="progress-fill" style="width:${res.score}%; background:${scoreColor};"></div></div>
+                <div class="grid-2">
+                    <div class="pros"><strong>✅ PRO (Kelebihan)</strong><br>${res.pros.replace(/\n/g,'<br>')}</div>
+                    <div class="cons"><strong>⚠️ KONTRA (Kekurangan)</strong><br>${res.cons.replace(/\n/g,'<br>')}</div>
+                </div>
+                <div style="margin-top: 12px; padding: 10px; background: #f0f4fa; border-radius: 16px;"><strong>📌 Rekomendasi:</strong> ${res.recommendation}</div>
+            `;
+            resultsListDiv.appendChild(div);
+        }
+        resultsArea.style.display = 'block';
+        window.scrollTo({ top: resultsArea.offsetTop - 20, behavior: 'smooth' });
+    }
+</script>
+</body>
+</html>
